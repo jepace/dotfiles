@@ -13,7 +13,10 @@ _cht_complete()
     local cache=${XDG_CACHE_HOME:-$HOME/.cache}/cht.sh.list
     if [[ ! -s $cache || -n $(find "$cache" -mtime +7 2>/dev/null) ]]; then
         mkdir -p "${cache%/*}"
-        curl -fsm 5 cheat.sh/:list > "$cache.tmp" && mv "$cache.tmp" "$cache"
+        # curl, or fetch(1) on FreeBSD where curl isn't in base
+        { curl -fsm 5 cheat.sh/:list 2>/dev/null ||
+          fetch -qo - -T 5 https://cheat.sh/:list 2>/dev/null; } > "$cache.tmp" &&
+            [[ -s $cache.tmp ]] && mv "$cache.tmp" "$cache"
         rm -f "$cache.tmp"
     fi
     [[ -s $cache ]] || return 0

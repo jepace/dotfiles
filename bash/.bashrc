@@ -137,7 +137,8 @@ if __have fzf; then
     else
         for i in /usr/local/share/examples/fzf/shell \
                  /usr/share/doc/fzf/examples \
-                 /usr/share/fzf
+                 /usr/share/fzf \
+                 /usr/share/fzf/shell
         do
             [ -r "$i/key-bindings.bash" ] && source "$i/key-bindings.bash"
             [ -r "$i/completion.bash" ] && source "$i/completion.bash"

@@ -35,7 +35,8 @@ set cursorline                " Highlight the current line
 set mouse=a                   " Enable mouse support
 " Truecolor only where the terminal can do it (not the FreeBSD console)
 if has('termguicolors') &&
-      \ (has('nvim') || $COLORTERM =~# 'truecolor\|24bit' || exists('$TMUX'))
+      \ (has('nvim') || $COLORTERM =~# 'truecolor\|24bit' || exists('$TMUX')
+      \  || exists('$WT_SESSION'))
   set termguicolors
 endif
 
@@ -71,13 +72,20 @@ set shortmess+=c
 " === Plugins (vim-plug) ===
 " Neovim's init.vim puts ~/.vim on the runtimepath, so both share this.
 let s:plug_path = expand('~/.vim/autoload/plug.vim')
-if !filereadable(s:plug_path) && executable('curl')
+let s:plug_url = 'https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim'
+if !filereadable(s:plug_path) && (executable('curl') || executable('fetch'))
   echo "Installing vim-plug..."
-  silent execute '!curl -fLo ' . shellescape(s:plug_path) . ' --create-dirs https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim'
+  call mkdir(fnamemodify(s:plug_path, ':h'), 'p')
+  if executable('curl')
+    silent execute '!curl -fLo ' . shellescape(s:plug_path) . ' ' . s:plug_url
+  else
+    " FreeBSD base has fetch(1), not curl
+    silent execute '!fetch -qo ' . shellescape(s:plug_path) . ' ' . s:plug_url
+  endif
   autocmd VimEnter * PlugInstall --sync | source $MYVIMRC
 endif
 
-" Without vim-plug (no curl, offline), skip plugins rather than erroring.
+" Without vim-plug (no curl/fetch, offline), skip plugins rather than erroring.
 if filereadable(s:plug_path)
   call plug#begin('~/.vim/plugged')
 
@@ -217,6 +225,16 @@ let g:vimwiki_list = [{'path': '~/PaceHouse/vimwiki/',
                       \ 'auto_export': 1 }]
 
 let g:coc_global_extensions = ['coc-json', 'coc-tsserver', 'coc-pyright']
+
+" === WSL: yanks go to the Windows clipboard ===
+" (Vim's own clipboard support needs X, which WSL usually doesn't have.)
+if !has('clipboard') && executable('clip.exe')
+  augroup my_wsl_yank
+    autocmd!
+    autocmd TextYankPost * if v:event.operator ==# 'y' |
+          \ call system('clip.exe', join(v:event.regcontents, "\n")) | endif
+  augroup END
+endif
 
 " === Autocommands ===
 " In a group with autocmd! so ,s (reload) doesn't stack up duplicates.

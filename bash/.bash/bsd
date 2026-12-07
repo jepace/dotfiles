@@ -1,0 +1,128 @@
+# Completions for BSD tools: bectl, service, sysrc (FreeBSD) and doas.
+
+# Words up to the cursor, split on whitespace only (like bash/.bash/zfs).
+__bsd_words()
+{
+    local line=${COMP_LINE:0:COMP_POINT}
+    read -ra words <<< "$line"
+    [[ -z $line || $line == *[[:space:]] ]] && words+=("")
+    cword=$(( ${#words[@]} - 1 ))
+    cur=${words[cword]}
+}
+
+__bsd_reply()
+{
+    local IFS=$' \t\n'
+    mapfile -t COMPREPLY < <(compgen -W "$1" -- "${2-$cur}")
+}
+
+# doas: complete the command after it, like sudo. bash-completion (if
+# loaded) provides _command_offset; bash/.bash/zfs covers the case without.
+if declare -F _command_offset >/dev/null && ! complete -p doas >/dev/null 2>&1; then
+    __doas_complete()
+    {
+        local i
+        for ((i = 1; i < COMP_CWORD; i++)); do
+            case ${COMP_WORDS[i]} in
+                -u|-C) ((i++)) ;;
+                -*) ;;
+                *) break ;;
+            esac
+        done
+        if ((i == COMP_CWORD)) && [[ ${COMP_WORDS[i]} == -* ]]; then
+            mapfile -t COMPREPLY < <(compgen -W "-n -s -u -C -L" -- "${COMP_WORDS[i]}")
+        else
+            _command_offset "$i"
+        fi
+    }
+    complete -F __doas_complete doas
+fi
+
+[[ $OSTYPE == freebsd* ]] || return 0
+
+# --- bectl(8): ZFS boot environments ---
+_bectl_complete()
+{
+    local cur words cword
+    COMPREPLY=()
+    __bsd_words
+    if ((cword == 1)); then
+        __bsd_reply "activate check create destroy export import jail list
+                     mount rename ujail umount unjail unmount"
+        return 0
+    fi
+    local bes
+    bes=$(bectl list -H 2>/dev/null | awk '{print $1}')
+    case ${words[1]} in
+        activate)  [[ $cur == -* ]] && __bsd_reply "-t -T" || __bsd_reply "$bes" ;;
+        create)    [[ ${words[cword-1]} == -e ]] && __bsd_reply "$bes" ||
+                       { [[ $cur == -* ]] && __bsd_reply "-r -e"; } ;;
+        destroy)   [[ $cur == -* ]] && __bsd_reply "-F -o" || __bsd_reply "$bes" ;;
+        list)      __bsd_reply "-a -D -H -s -c -C" ;;
+        mount)     ((cword == 2)) && __bsd_reply "$bes" ||
+                       { compopt -o filenames; mapfile -t COMPREPLY < <(compgen -d -- "$cur"); } ;;
+        umount|unmount) [[ $cur == -* ]] && __bsd_reply "-f" || __bsd_reply "$bes" ;;
+        rename|export|jail) ((cword == 2)) && __bsd_reply "$bes" ;;
+        ujail|unjail) __bsd_reply "$bes $(jls name 2>/dev/null)" ;;
+    esac
+    return 0
+}
+complete -F _bectl_complete bectl
+
+# --- service(8): rc.d scripts and their commands ---
+_freebsd_service_complete()
+{
+    local cur words cword i
+    COMPREPLY=()
+    __bsd_words
+    # skip options (-j jail takes an argument)
+    for ((i = 1; i < cword; i++)); do
+        case ${words[i]} in
+            -j) ((i++)) ;;
+            -*) ;;
+            *) break ;;
+        esac
+    done
+    if [[ ${words[cword-1]} == -j ]]; then
+        __bsd_reply "$(jls name 2>/dev/null)"
+    elif ((i == cword)); then
+        if [[ $cur == -* ]]; then
+            __bsd_reply "-e -l -r -v -R -j"
+        else
+            __bsd_reply "$(service -l 2>/dev/null)"
+        fi
+    elif ((i == cword - 1)); then
+        local c cmds="" base="start stop restart status"
+        for c in $base; do cmds+=" $c one$c force$c quiet$c"; done
+        cmds+=" rcvar enable disable delete describe extracommands poll"
+        cmds+=" $(service "${words[i]}" extracommands 2>/dev/null)"
+        __bsd_reply "$cmds"
+    fi
+    return 0
+}
+complete -F _freebsd_service_complete service
+
+# --- sysrc(8): rc.conf variables ---
+_sysrc_complete()
+{
+    local cur words cword
+    COMPREPLY=()
+    __bsd_words
+    case ${words[cword-1]} in
+        -f) compopt -o filenames; mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return 0 ;;
+        -j) __bsd_reply "$(jls name 2>/dev/null)"; return 0 ;;
+        -R) compopt -o filenames; mapfile -t COMPREPLY < <(compgen -d -- "$cur"); return 0 ;;
+    esac
+    if [[ $cur == -* ]]; then
+        __bsd_reply "-a -A -c -d -D -e -f -F -h -i -j -n -N -q -R -v -x"
+    elif [[ $cur == *=* ]]; then
+        # name=value: offer YES/NO for the yes/no knobs
+        local name=${cur%%=*} val=${cur#*=}
+        [[ $name == *_enable ]] && __bsd_reply "YES NO" "$val"
+        # bash splits on '=', so replies are just the value part
+    else
+        __bsd_reply "$(sysrc -AN 2>/dev/null)"
+    fi
+    return 0
+}
+complete -F _sysrc_complete sysrc

@@ -19,10 +19,10 @@ function start_agent {
 
 if [ -f "${SSH_ENV}" ]; then
     . "${SSH_ENV}" > /dev/null
-    #ps ${SSH_AGENT_PID} doesn't work under cywgin
-    ps -ef | grep ${SSH_AGENT_PID} | grep ssh-agent$ > /dev/null || {
-        start_agent;
-    }
+    # ssh-add exits 2 when it can't reach an agent. (The old ps -ef check
+    # meant something else on FreeBSD, where -e shows environments.)
+    ssh-add -l >/dev/null 2>&1
+    [ $? -eq 2 ] && start_agent
 else
     start_agent;
 fi

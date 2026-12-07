@@ -7,6 +7,10 @@ FreeBSD:
       gcalcli i3 nethack
 Debian/Ubuntu/Pop!_OS:
   sudo apt install bash-completion stow fzf zoxide tmux vim
+Fedora:   sudo dnf install bash-completion stow fzf zoxide tmux vim-enhanced
+Arch:     sudo pacman -S bash-completion stow fzf zoxide tmux vim
+WSL:      same as the distro inside it. Vim yanks go to the Windows
+          clipboard through clip.exe; tmux copies through the terminal.
 
 sudo gem install thyme
 ./install.sh
