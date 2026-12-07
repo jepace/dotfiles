@@ -1,8 +1,18 @@
-
 cd ~/dotfiles
 
 == New System Setup ==
 
-sudo pkg install bash gcalcli i3wm nethack tmux vim
+FreeBSD:
+  sudo pkg install bash bash-completion stow fzf zoxide tmux vim \
+      gcalcli i3 nethack
+Debian/Ubuntu/Pop!_OS:
+  sudo apt install bash-completion stow fzf zoxide tmux vim
+
 sudo gem install thyme
 ./install.sh
+
+== Secrets ==
+
+These are NOT in the repo (it's public). Copy them to each machine by hand:
+  ~/.task/ca.cert.pem, ~/.task/james_pace.cert.pem, ~/.task/james_pace.key.pem
+  ~/.ssh/id_ed25519

@@ -3,7 +3,6 @@
 
 # .bash_profile is used for login shells (so is mutually exclusing of
 # .bashrc)
-echo "Processing ~/.bash_profile..."
 
 SSH_ENV="$HOME/.ssh/environment"
 

@@ -50,6 +50,9 @@
 #
 ################################################################################
 #the following variable is substituted for by ../../test/bash_completion.t
+# Skip on machines without Taskwarrior (this file runs task at load time)
+command -v task >/dev/null 2>&1 || return 0
+
 taskcommand='task rc.verbose:nothing rc.confirmation:no rc.hooks:off'
 
 _task_get_tags() {

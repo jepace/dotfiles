@@ -1,14 +1,15 @@
 #!/bin/sh
-#set -x
+# Symlink every package directory in ~/dotfiles into $HOME with GNU stow.
+# -R (restow) is the same as the old `stow -D; stow`. Links to files that
+# were deleted from the repo are left dangling; find them with
+#   find ~ -maxdepth 3 -type l ! -exec test -e {} \; -print
 
-DOTFILES=~/dotfiles/
+DOTFILES=~/dotfiles
 
-cd $DOTFILES
-for dir in *
+cd "$DOTFILES" || exit 1
+for dir in */
 do
-	[ -d $dir ] || continue
-	echo $dir
-	# First clean it out
-	stow -D $dir
-	stow $dir
+	dir=${dir%/}
+	echo "$dir"
+	stow -R "$dir"
 done

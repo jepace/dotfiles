@@ -1,0 +1,6 @@
+# Secrets: keep these on each machine, never in this (public) repo.
+taskwarrior/.task/*.pem
+*.key
+*.key.pem
+id_*
+!id_*.pub
