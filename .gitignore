@@ -4,3 +4,7 @@ taskwarrior/.task/*.pem
 *.key.pem
 id_*
 !id_*.pub
+ssh/.ssh/known_hosts
+# Per-machine overrides (sourced if present)
+*.local
+taskwarrior/.task/taskd.rc

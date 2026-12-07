@@ -152,4 +152,7 @@ fi
 __have zoxide && eval "$(zoxide init bash)"
 
 #eval $(thefuck --alias)
+
+# This machine only (not in the repo)
+[ -r ~/.bashrc.local ] && source ~/.bashrc.local
 unset -f __have

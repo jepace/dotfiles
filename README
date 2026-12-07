@@ -1,22 +1,67 @@
-cd ~/dotfiles
+dotfiles, managed with GNU stow: each top-level directory is a "package"
+whose contents mirror $HOME.
 
-== New System Setup ==
+== New system ==
 
-FreeBSD:
-  sudo pkg install bash bash-completion stow fzf zoxide tmux vim \
-      gcalcli i3 nethack
-Debian/Ubuntu/Pop!_OS:
-  sudo apt install bash-completion stow fzf zoxide tmux vim
-Fedora:   sudo dnf install bash-completion stow fzf zoxide tmux vim-enhanced
-Arch:     sudo pacman -S bash-completion stow fzf zoxide tmux vim
-WSL:      same as the distro inside it. Vim yanks go to the Windows
-          clipboard through clip.exe; tmux copies through the terminal.
+  git clone https://github.com/jepace/dotfiles ~/dotfiles
+  cd ~/dotfiles
+  ./packages.sh          # tools for this OS (FreeBSD, Debian/Ubuntu/Pop,
+                         # Fedora, Arch, WSL); -d adds the X desktop,
+                         # -n just prints the command
+  ./install.sh           # link the core packages into ~
+  ./install.sh i3 x      # ...plus any others, by name (-a: all of them)
 
-sudo gem install thyme
-./install.sh
+Optional: sudo gem install thyme
 
-== Secrets ==
+== Not in this repo (it's public) ==
 
-These are NOT in the repo (it's public). Copy them to each machine by hand:
-  ~/.task/ca.cert.pem, ~/.task/james_pace.cert.pem, ~/.task/james_pace.key.pem
-  ~/.ssh/id_ed25519
+Copy or create these by hand on each machine:
+  ~/.ssh/id_ed25519                 private key (the .pub is in the repo)
+  ~/.ssh/known_hosts                ssh maintains it
+  ~/.task/*.pem, ~/.task/taskd.rc   Taskwarrior sync (install.sh makes a
+                                    taskd.rc template)
+  ~/.bashrc.local, ~/.vimrc.local, ~/.tmux.conf.local
+                                    settings for this machine only; read
+                                    if present
+
+== Moving an existing machine to this layout ==
+
+Older install.sh runs let stow "fold" directories: if ~/.task, ~/.ssh,
+~/.config... didn't exist yet, stow made the whole directory a symlink into
+this repo, and everything programs wrote there went into ~/dotfiles.
+Do this once per machine, BEFORE `git pull`:
+
+1. See what's folded (anything shown as "-> dotfiles/..."):
+     cd ~; ls -ld .bash .task .ssh .config .config/* .vim .calendar .screenlayout 2>/dev/null | grep dotfiles
+
+2. See what programs wrote into the repo (untracked files):
+     cd ~/dotfiles; git status --short --ignored
+
+   Anything listed is NOT a dotfile: Taskwarrior data (*.data), ssh keys,
+   app state under .config. For each folded directory D (say ~/.task):
+     mv ~/D ~/D.folded                     # the symlink
+     mkdir ~/D
+     # move the untracked files listed for D into the real directory, e.g.
+     mv ~/dotfiles/taskwarrior/.task/*.data ~/.task/
+     rm ~/D.folded
+
+3. Save real copies of files the repo is about to stop tracking (the
+   pull deletes them from ~/dotfiles, which would leave dangling links):
+     cd ~/dotfiles
+     for f in ssh/.ssh/known_hosts taskwarrior/.task/*.pem; do
+       [ -f "$f" ] || continue
+       dst=~/${f#*/}; t=$(mktemp)
+       cp "$f" "$t" && rm -f "$dst" && mv "$t" "$dst"
+     done
+
+4. Get the new history (it was rewritten to remove keys) and relink:
+     cd ~/dotfiles
+     git fetch && git reset --hard origin/master     # discards local edits
+     ./install.sh                                    # plus your extras
+
+5. Clean up links to files that no longer exist:
+     find ~ -maxdepth 3 -type l ! -exec test -e {} \; -print
+   Remove those that point into ~/dotfiles.
+
+6. Put this machine's settings in the *.local files, and the Taskwarrior
+   sync settings in ~/.task/taskd.rc (with the NEW key once it's rotated).

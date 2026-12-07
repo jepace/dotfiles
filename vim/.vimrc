@@ -244,3 +244,8 @@ augroup my_vimrc
   autocmd FileType gitcommit setlocal spell textwidth=72
   autocmd FileType markdown setlocal spell textwidth=80
 augroup END
+
+" This machine only (not in the repo)
+if filereadable(expand('~/.vimrc.local'))
+  source ~/.vimrc.local
+endif
