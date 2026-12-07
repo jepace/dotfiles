@@ -1,1 +1,34 @@
-set colored-stats on
+# ~/.inputrc -- readline settings (bash, and anything else using readline)
+
+# vi keys everywhere readline is used, not just bash (bashrc also does set -o vi)
+set editing-mode vi
+
+# --- Completion ---
+set colored-stats on               # colour candidates like ls does
+set colored-completion-prefix on   # highlight the part you already typed
+set visible-stats on               # append / * @ etc. to candidates
+set mark-symlinked-directories on  # TAB on a symlinked dir adds the /
+set completion-ignore-case on
+set completion-map-case on         # - and _ are interchangeable
+set show-all-if-ambiguous on       # list choices on the first TAB, not the second
+set show-all-if-unmodified on
+set skip-completed-text on         # completing mid-word doesn't duplicate text
+set completion-query-items 200     # only ask "Display all N?" for big lists
+set page-completions off           # ...and don't page them through `more'
+set menu-complete-display-prefix on
+
+# TAB lists the choices and fills in the common part; keep pressing TAB to
+# cycle through them, Shift-TAB to cycle backwards.
+set keymap vi-insert
+TAB: menu-complete
+"\e[Z": menu-complete-backward
+
+# Up/Down search history for lines starting with what's already typed.
+"\e[A": history-search-backward
+"\e[B": history-search-forward
+"\eOA": history-search-backward
+"\eOB": history-search-forward
+
+set keymap vi-command
+"k": history-search-backward
+"j": history-search-forward

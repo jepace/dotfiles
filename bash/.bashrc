@@ -89,9 +89,6 @@ alias ll="ls -l $LSflags"
 export PAGER="`which less`"
 alias mroe="more"
 
-set menu-complete-display-prefix="On"
-set colored-stats="On"
-
 cd ~
 
 man() {
@@ -122,8 +119,18 @@ shopt -s histappend
 HISTSIZE=1000
 HISTFILESIZE=2000
 
-# Load command line completions
-[ -f /usr/local/share/bash-completion/bash_completion.sh ] && source /usr/local/share/bash-completion/bash_completion.sh
+# Load command line completions (bash-completion package), wherever this OS
+# keeps it: FreeBSD ports, Linux, Homebrew.
+for i in /usr/local/share/bash-completion/bash_completion.sh \
+         /usr/share/bash-completion/bash_completion \
+         /etc/bash_completion \
+         /opt/homebrew/etc/profile.d/bash_completion.sh
+do
+	if [ -r "$i" ]; then
+		source "$i"
+		break
+	fi
+done
 
 for i in ~/.bash/*
 do

@@ -1,481 +1,996 @@
-# Copyright (c) 2010-2016, Aneurin Price <aneurin.price@gmail.com>
+# bash completion for zfs(8) and zpool(8)
+#
+# Rewritten from the OpenZFS contrib/bash_completion.d/zfs script, which is
+#   Copyright (c) 2010-2016, Aneurin Price <aneurin.price@gmail.com>
+# and is under the MIT licence:
+#
+#   Permission is hereby granted, free of charge, to any person obtaining a
+#   copy of this software and associated documentation files (the
+#   "Software"), to deal in the Software without restriction, including
+#   without limitation the rights to use, copy, modify, merge, publish,
+#   distribute, sublicense, and/or sell copies of the Software, and to permit
+#   persons to whom the Software is furnished to do so, subject to the
+#   following conditions:
+#
+#   The above copyright notice and this permission notice shall be included
+#   in all copies or substantial portions of the Software.
+#
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+#   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+#   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+#   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+#   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT
+#   OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+#   THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+#
+# What this does that the stock script doesn't:
+#   * covers every zfs/zpool subcommand in OpenZFS 2.x (mount, rename, hold,
+#     release, diff, load-key, jail, zpool status/scrub/trim/offline/...)
+#   * completes property *values*:  zfs set compression=<TAB>
+#   * context-aware dataset lists: `zfs mount` offers unmounted filesystems,
+#     `zfs promote` offers clones, `zfs load-key` offers locked datasets,
+#     `zpool offline tank <TAB>` offers tank's disks, `zpool import` offers
+#     importable pools, `zpool create` offers disks
+#   * never prompts for a password in the middle of a TAB (sudo -n only)
+#   * works without the bash-completion package, and with it works after
+#     `sudo zfs ...` / `doas zfs ...`
 
-# Permission is hereby granted, free of charge, to any person
-# obtaining a copy of this software and associated documentation
-# files (the "Software"), to deal in the Software without
-# restriction, including without limitation the rights to use,
-# copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the
-# Software is furnished to do so, subject to the following
-# conditions:
+command -v zfs >/dev/null 2>&1 || command -v zpool >/dev/null 2>&1 || return 0
 
-# The above copyright notice and this permission notice shall be
-# included in all copies or substantial portions of the Software.
-
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
-# OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
-# HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-# WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-# FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-# OTHER DEALINGS IN THE SOFTWARE.
-
-if [[ -w /dev/zfs ]]; then
-    __ZFS_CMD="zfs"
-    __ZPOOL_CMD="zpool"
-else
-    __ZFS_CMD="sudo zfs"
-    __ZPOOL_CMD="sudo zpool"
-fi
-
-# Disable bash's built-in hostname completion, as this makes it impossible to
-# provide completions containing an @-sign, which is necessary for completing
-# snapshot names. If bash_completion is in use, this will already be disabled
-# and replaced with better completions anyway.
+# '@' must not trigger hostname completion, or snapshot names can't complete.
 shopt -u hostcomplete
 
-__zfs_get_commands()
+# Listing datasets normally needs no privileges. If /dev/zfs isn't usable by
+# this user, fall back to passwordless sudo, and silently give up otherwise.
+if [[ -e /dev/zfs && ! -w /dev/zfs ]] && (( EUID != 0 )); then
+    __ZFS_SUDO="sudo -n"
+else
+    __ZFS_SUDO=""
+fi
+__zfs()   { $__ZFS_SUDO command zfs   "$@" 2>/dev/null; }
+__zpool() { $__ZFS_SUDO command zpool "$@" 2>/dev/null; }
+
+###########################################################################
+# Generic helpers
+###########################################################################
+
+# Split the line up to the cursor on whitespace only, so that '@', '#', ':',
+# '=' and ',' stay inside the word we are completing.
+__zfs_init_words()
 {
-    $__ZFS_CMD 2>&1 | awk '/^\t[a-z]/ {print $1}' | cut -f1 -d '|' | uniq
+    local line=${COMP_LINE:0:COMP_POINT}
+    read -ra words <<< "$line"
+    [[ -z $line || $line == *[[:space:]] ]] && words+=("")
+    cword=$(( ${#words[@]} - 1 ))
+    cur=${words[cword]}
+    prev=${words[cword-1]}
 }
 
-__zfs_get_properties()
+# Parse words[2..cword-1]. $1 is the list of option letters that take an
+# argument. Sets:
+#   pos     positional (non-option) arguments seen so far
+#   optarg  the option letter the current word is an argument to, if any
+#   opts    every option letter seen so far
+__zfs_parse_args()
 {
-    $__ZFS_CMD get 2>&1 | awk '$2 == "YES" || $2 == "NO" {print $1}'; echo all name space
-}
-
-__zfs_get_editable_properties()
-{
-    $__ZFS_CMD get 2>&1 | awk '$2 == "YES" {print $1"="}'
-}
-
-__zfs_get_inheritable_properties()
-{
-    $__ZFS_CMD get 2>&1 | awk '$3 == "YES" {print $1}'
-}
-
-__zfs_list_datasets()
-{
-    $__ZFS_CMD list -H -o name -s name -t filesystem,volume "$@"
-}
-
-__zfs_list_filesystems()
-{
-    $__ZFS_CMD list -H -o name -s name -t filesystem
-}
-
-__zfs_match_snapshot()
-{
-    local base_dataset=${cur%@*}
-    if [[ $base_dataset != $cur ]]
-    then
-        $__ZFS_CMD list -H -o name -s name -t snapshot -d 1 $base_dataset
-    else
-        if [[ $cur != "" ]] && __zfs_list_datasets $cur &> /dev/null
-        then
-            $__ZFS_CMD list -H -o name -s name -t filesystem -r $cur | tail -n +2
-            # We output the base dataset name even though we might be
-            # completing a command that can only take a snapshot, because it
-            # prevents bash from considering the completion finished when it
-            # ends in the bare @.
-            echo $cur
-            echo $cur@
-        else
-            local datasets=$(__zfs_list_datasets)
-            # As above
-            echo $datasets
-            if [[ "$cur" == */ ]]
-            then
-                # If the current command ends with a slash, then the only way
-                # it can be completed with a single tab press (ie. in this pass)
-                # is if it has exactly one child, so that's the only time we
-                # need to offer a suggestion with an @ appended.
-                local num_children
-                # This is actually off by one as zfs list includes the named
-                # dataset in addition to its children
-                num_children=$(__zfs_list_datasets -d 1 ${cur%/} 2> /dev/null | wc -l)
-                if [[ $num_children != 2 ]]
-                then
-                    return 0
-                fi
-            fi
-            echo "$datasets" | awk '{print $1"@"}'
+    local argopts=$1 i j w c flags skip=""
+    pos=() optarg="" opts=""
+    for ((i = 2; i < cword; i++)); do
+        w=${words[i]}
+        if [[ -n $skip ]]; then
+            skip=""
+            continue
         fi
-    fi
-}
-
-__zfs_match_snapshot_or_bookmark()
-{
-    local base_dataset=${cur%[#@]*}
-    if [[ $base_dataset != $cur ]]
-    then
-        if [[ $cur == *@* ]]
-        then
-            $__ZFS_CMD list -H -o name -s name -t snapshot -d 1 $base_dataset
-        else
-            $__ZFS_CMD list -H -o name -s name -t bookmark -d 1 $base_dataset
-        fi
-    else
-        $__ZFS_CMD list -H -o name -s name -t filesystem,volume
-        if [[ $cur != "" ]] && $__ZFS_CMD list -H -o name -s name -t filesystem,volume $cur &> /dev/null
-        then
-            echo $cur@
-            echo $cur#
-        fi
-    fi
-}
-
-__zfs_match_multiple_snapshots()
-{
-    local existing_opts=$(expr "$cur" : '\(.*\)[%,]')
-    if [[ $existing_opts ]]
-    then
-        local base_dataset=${cur%@*}
-        if [[ $base_dataset != $cur ]]
-        then
-            local cur=${cur##*,}
-            if [[ $cur =~ ^%|%.*% ]]
-            then
-                # correct range syntax is start%end
-                return 1
-            fi
-            local range_start=$(expr "$cur" : '\(.*%\)')
-            $__ZFS_CMD list -H -o name -s name -t snapshot -d 1 $base_dataset | sed 's$.*@$'$range_start'$g'
-        fi
-    else
-        __zfs_match_snapshot_or_bookmark
-    fi
-}
-
-__zfs_list_volumes()
-{
-    $__ZFS_CMD list -H -o name -s name -t volume
-}
-
-__zfs_argument_chosen()
-{
-    local word property
-    for word in $(seq $((COMP_CWORD-1)) -1 2)
-    do
-        local prev="${COMP_WORDS[$word]}"
-        if [[ ${COMP_WORDS[$word-1]} != -[tos] ]]
-        then
-            if [[ "$prev" == [^,]*,* ]] || [[ "$prev" == *[@:\#]* ]]
-            then
-                return 0
-            fi
-            for property in $@
-            do
-                if [[ $prev == "$property"* ]]
-                then
-                    return 0
+        if [[ $w == --* ]]; then
+            continue
+        elif [[ $w == -?* ]]; then
+            flags=${w#-}
+            opts+=$flags
+            for ((j = 0; j < ${#flags}; j++)); do
+                c=${flags:j:1}
+                if [[ $argopts == *"$c"* ]]; then
+                    ((j == ${#flags} - 1)) && skip=$c
+                    break
                 fi
             done
+        else
+            pos+=("$w")
         fi
     done
-    return 1
+    optarg=$skip
 }
 
-__zfs_complete_ordered_arguments()
+# Complete from a whitespace-separated word list (default: against $cur).
+__zfs_reply()
 {
-    local list1=$1
-    local list2=$2
-    local cur=$3
-    local extra=$4
-    if __zfs_argument_chosen $list1
-    then
-        COMPREPLY=($(compgen -W "$list2 $extra" -- "$cur"))
-    else
-        COMPREPLY=($(compgen -W "$list1 $extra" -- "$cur"))
-    fi
+    local IFS=$' \t\n'
+    mapfile -t COMPREPLY < <(compgen -W "$1" -- "${2-$cur}")
 }
 
-__zfs_complete_multiple_options()
+# Run a command; complete from the lines of its output that start with $cur.
+__zfs_reply_lines()
 {
-    local options=$1
-    local cur=$2
-
-    COMPREPLY=($(compgen -W "$options" -- "${cur##*,}"))
-    local existing_opts=$(expr "$cur" : '\(.*,\)')
-    if [[ $existing_opts ]] 
-    then
-        COMPREPLY=( "${COMPREPLY[@]/#/${existing_opts}}" )
-    fi
+    mapfile -t COMPREPLY < <("$@" | awk -v p="$cur" 'index($0, p) == 1')
 }
 
-__zfs_complete_switch()
+# Complete one item of a comma-separated list.
+__zfs_reply_multi()
 {
-    local options=$1
-    if [[ ${cur:0:1} == - ]]
-    then
-        COMPREPLY=($(compgen -W "-{$options}" -- "$cur"))
-        return 0
-    else
-        return 1
-    fi
+    local IFS=$' \t\n' last=${cur##*,}
+    local head=${cur%"$last"}
+    mapfile -t COMPREPLY < <(compgen -W "$1" -P "$head" -- "$last")
+    __zfs_nospace
 }
 
-__zfs_complete_nospace()
+__zfs_reply_flags()
 {
-    # Google indicates that there may still be bash versions out there that
-    # don't have compopt.
-    if type compopt &> /dev/null
-    then
-        compopt -o nospace
-    fi
-}
-
-__zfs_complete()
-{
-    local cur prev cmd cmds
-    COMPREPLY=()
-    if type _get_comp_words_by_ref &> /dev/null
-    then
-        # Don't split on colon
-        _get_comp_words_by_ref -n : -c cur -p prev -w COMP_WORDS -i COMP_CWORD
-    else
-        cur="${COMP_WORDS[COMP_CWORD]}"
-        prev="${COMP_WORDS[COMP_CWORD-1]}"
-    fi
-    cmd="${COMP_WORDS[1]}"
-
-    if [[ ${prev##*/} == zfs ]]
-    then
-        cmds=$(__zfs_get_commands)
-        COMPREPLY=($(compgen -W "$cmds -?" -- "$cur"))
-        return 0
-    fi
-
-    case "${cmd}" in
-        bookmark)
-            if __zfs_argument_chosen
-            then
-                COMPREPLY=($(compgen -W "${prev%@*}# ${prev/@/#}" -- "$cur"))
-            else
-                COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-            fi
-            ;;
-        clone)
-            case "${prev}" in
-                -o)
-                    COMPREPLY=($(compgen -W "$(__zfs_get_editable_properties)" -- "$cur"))
-                    __zfs_complete_nospace
-                    ;;
-                *)
-                    if ! __zfs_complete_switch "o,p"
-                    then
-                        if __zfs_argument_chosen
-                        then
-                            COMPREPLY=($(compgen -W "$(__zfs_list_datasets)" -- "$cur"))
-                        else
-                            COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-                        fi
-                    fi
-                    ;;
-            esac
-            ;;
-        get)
-            case "${prev}" in
-                -d)
-                    COMPREPLY=($(compgen -W "" -- "$cur"))
-                    ;;
-                -t)
-                    __zfs_complete_multiple_options "filesystem volume snapshot bookmark all" "$cur"
-                    ;;
-                -s)
-                    __zfs_complete_multiple_options "local default inherited temporary received none" "$cur"
-                    ;;
-                -o)
-                    __zfs_complete_multiple_options "name property value source received all" "$cur"
-                    ;;
-                *)
-                    if ! __zfs_complete_switch "H,r,p,d,o,t,s"
-                    then
-                        if __zfs_argument_chosen $(__zfs_get_properties)
-                        then
-                            COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-                        else
-                            __zfs_complete_multiple_options "$(__zfs_get_properties)" "$cur"
-                        fi
-                    fi
-                    ;;
-            esac
-            ;;
-        inherit)
-            if ! __zfs_complete_switch "r"
-            then
-                __zfs_complete_ordered_arguments "$(__zfs_get_inheritable_properties)" "$(__zfs_match_snapshot)" $cur
-            fi
-            ;;
-        list)
-            case "${prev}" in
-                -d)
-                    COMPREPLY=($(compgen -W "" -- "$cur"))
-                    ;;
-                -t)
-                    __zfs_complete_multiple_options "filesystem volume snapshot bookmark all" "$cur"
-                    ;;
-                -o)
-                    __zfs_complete_multiple_options "$(__zfs_get_properties)" "$cur"
-                    ;;
-                -s|-S)
-                    COMPREPLY=($(compgen -W "$(__zfs_get_properties)" -- "$cur"))
-                    ;;
-                *)
-                    if ! __zfs_complete_switch "H,r,d,o,t,s,S"
-                    then
-                        COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-                    fi
-                    ;;
-            esac
-            ;;
-        promote)
-            COMPREPLY=($(compgen -W "$(__zfs_list_filesystems)" -- "$cur"))
-            ;;
-        rollback)
-            if ! __zfs_complete_switch "r,R,f"
-            then
-                COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-            fi
-            ;;
-        send)
-            if ! __zfs_complete_switch "D,n,P,p,R,v,e,L,i,I"
-            then
-                if __zfs_argument_chosen
-                then
-                    COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-                else
-                    if [[ $prev == -*i* ]]
-                    then
-                        COMPREPLY=($(compgen -W "$(__zfs_match_snapshot_or_bookmark)" -- "$cur"))
-                    else
-                        COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-                    fi
-                fi
-            fi
-            ;;
-        snapshot)
-            case "${prev}" in
-                -o)
-                    COMPREPLY=($(compgen -W "$(__zfs_get_editable_properties)" -- "$cur"))
-                    __zfs_complete_nospace
-                    ;;
-                *)
-                    if ! __zfs_complete_switch "o,r"
-                    then
-                        COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-                        __zfs_complete_nospace
-                    fi
-                    ;;
-            esac
-            ;;
-        set)
-            __zfs_complete_ordered_arguments "$(__zfs_get_editable_properties)" "$(__zfs_match_snapshot)" $cur
-            __zfs_complete_nospace
-            ;;
-        upgrade)
-            case "${prev}" in
-                -a|-V|-v)
-                    COMPREPLY=($(compgen -W "" -- "$cur"))
-                    ;;
-                *)
-                    if ! __zfs_complete_switch "a,V,v,r"
-                    then
-                        COMPREPLY=($(compgen -W "$(__zfs_list_filesystems)" -- "$cur"))
-                    fi
-                    ;;
-            esac
-            ;;
-        destroy)
-            if ! __zfs_complete_switch "d,f,n,p,R,r,v"
-            then
-                __zfs_complete_multiple_options "$(__zfs_match_multiple_snapshots)" $cur
-                __zfs_complete_nospace
-            fi
-            ;;
-        *)
-            COMPREPLY=($(compgen -W "$(__zfs_match_snapshot)" -- "$cur"))
-            ;;
-    esac
-    if type __ltrim_colon_completions &> /dev/null
-    then
-        __ltrim_colon_completions "$cur"
-    fi
+    [[ $cur == -* ]] || return 1
+    __zfs_reply "$1"
     return 0
 }
 
-__zpool_get_commands()
+__zfs_nospace() { compopt -o nospace 2>/dev/null; }
+
+__zfs_files()
 {
-    $__ZPOOL_CMD 2>&1 | awk '/^\t[a-z]/ {print $1}' | uniq
+    compopt -o filenames 2>/dev/null
+    mapfile -t COMPREPLY < <(compgen -f -- "$cur")
 }
 
-__zpool_get_properties()
+__zfs_dirs()
 {
-    $__ZPOOL_CMD get 2>&1 | awk '$2 == "YES" || $2 == "NO" {print $1}'; echo all
+    compopt -o filenames 2>/dev/null
+    mapfile -t COMPREPLY < <(compgen -d -- "$cur")
 }
 
-__zpool_get_editable_properties()
+# Bash splits words on COMP_WORDBREAKS (which contains '=' and ':'), so the
+# replies must be relative to the text after the last such character.
+__zfs_fix_wordbreaks()
 {
-    $__ZPOOL_CMD get 2>&1 | awk '$2 == "YES" {print $1"="}'
+    local i c pre=""
+    for ((i = ${#cur} - 1; i >= 0; i--)); do
+        c=${cur:i:1}
+        if [[ $c == [=:] && $COMP_WORDBREAKS == *"$c"* ]]; then
+            pre=${cur:0:i+1}
+            break
+        fi
+    done
+    if [[ -n $pre && ${#COMPREPLY[@]} -gt 0 ]]; then
+        COMPREPLY=("${COMPREPLY[@]#"$pre"}")
+    fi
 }
 
-__zpool_list_pools()
+###########################################################################
+# Dataset helpers
+###########################################################################
+
+__zfs_list() { __zfs list -H -o name "$@"; }
+
+# filesystem|volume
+__zfs_comp_dataset()
 {
-    $__ZPOOL_CMD list -H -o name
+    __zfs_reply_lines __zfs_list -t "${1:-filesystem,volume}"
 }
 
-__zpool_complete()
+# Dataset names with $1 appended ($2: types, default filesystem,volume).
+__zfs_suffixed()
 {
-    local cur prev cmd cmds
+    __zfs_list -t "${2:-filesystem,volume}" | sed "s|\$|$1|"
+}
+
+# Parent for a dataset that doesn't exist yet: offer "existing/" prefixes.
+__zfs_comp_new_dataset()
+{
+    __zfs_reply_lines __zfs_suffixed / filesystem
+    __zfs_nospace
+}
+
+# <dataset>@<snap>. Before the '@' is typed, offer "dataset@" so that one
+# TAB gets you straight to choosing a snapshot.
+__zfs_comp_snapshot()
+{
+    if [[ $cur == *@* ]]; then
+        __zfs_reply_lines __zfs_list -t snapshot -d 1 "${cur%%@*}"
+    else
+        __zfs_reply_lines __zfs_suffixed @
+        __zfs_nospace
+    fi
+}
+
+# <dataset>#<bookmark>
+__zfs_comp_bookmark()
+{
+    if [[ $cur == *#* ]]; then
+        __zfs_reply_lines __zfs_list -t bookmark -d 1 "${cur%%#*}"
+    else
+        __zfs_reply_lines __zfs_suffixed '#'
+        __zfs_nospace
+    fi
+}
+
+# filesystem|volume|snapshot[|bookmark if $1 is set]
+__zfs_comp_any()
+{
+    if [[ $cur == *@* ]]; then
+        __zfs_comp_snapshot
+    elif [[ $cur == *#* && -n $1 ]]; then
+        __zfs_comp_bookmark
+    else
+        __zfs_comp_dataset
+        # An exact match could still be the start of a snapshot name: offer
+        # "name@" as well so bash doesn't close the word with a space.
+        local m
+        for m in "${COMPREPLY[@]}"; do
+            if [[ $m == "$cur" ]]; then
+                COMPREPLY+=("$cur@")
+                [[ -n $1 ]] && COMPREPLY+=("$cur#")
+                break
+            fi
+        done
+    fi
+}
+
+# zfs destroy pool/fs@a%c,e  (ranges and lists of snapshots)
+__zfs_comp_destroy_target()
+{
+    if [[ $cur == *@*[%,]* ]]; then
+        local base=${cur%%@*} rest=${cur#*@}
+        local last=${rest##*[%,]}
+        local head="$base@${rest%"$last"}"
+        local IFS=$' \t\n'
+        mapfile -t COMPREPLY < <(compgen -P "$head" -W \
+            "$(__zfs_list -t snapshot -d 1 "$base" | sed 's/.*@//')" -- "$last")
+        __zfs_nospace
+    else
+        __zfs_comp_any bookmarks
+        [[ $cur == *@* ]] && __zfs_nospace   # leave room for ',' or '%'
+    fi
+}
+
+__zfs_unmounted()
+{
+    __zfs list -H -o name,mounted,canmount -t filesystem |
+        awk -F'\t' '$2 == "no" && $3 != "off" {print $1}'
+}
+
+__zfs_mounted()
+{
+    __zfs list -H -o name,mounted,mountpoint -t filesystem |
+        awk -F'\t' '$2 == "yes" {print $1; print $3}'
+}
+
+__zfs_clones()
+{
+    __zfs list -H -o name,origin -t filesystem,volume |
+        awk -F'\t' '$2 != "-" {print $1}'
+}
+
+# Encryption roots whose key status is $1 (available|unavailable).
+__zfs_encroots()
+{
+    __zfs list -H -o name,encryptionroot,keystatus -t filesystem,volume |
+        awk -F'\t' -v s="$1" '$1 == $2 && (s == "" || $3 == s) {print $1}'
+}
+
+# Hold tags in use (optionally only those that hold snapshot $1).
+__zfs_hold_tags()
+{
+    local snaps
+    snaps=$(__zfs list -H -o name,userrefs -t snapshot | awk -F'\t' '$2 > 0 {print $1}')
+    [[ -n $snaps ]] || return
+    # shellcheck disable=SC2086
+    __zfs holds -H $snaps | awk -F'\t' '{print $2}' | sort -u
+}
+
+__zfs_snapshots_with_tag()
+{
+    local snaps
+    snaps=$(__zfs list -H -o name,userrefs -t snapshot | awk -F'\t' '$2 > 0 {print $1}')
+    [[ -n $snaps ]] || return
+    # shellcheck disable=SC2086
+    __zfs holds -H $snaps | awk -F'\t' -v t="$1" '$2 == t {print $1}'
+}
+
+###########################################################################
+# Property helpers. `zfs get` / `zpool get` with no arguments print a table
+# of every property; cache it for the life of the shell.
+###########################################################################
+
+# zfs:   PROPERTY EDIT INHERIT VALUES...
+__zfs_proptable()
+{
+    if [[ -z $__ZFS_PROPTABLE ]]; then
+        __ZFS_PROPTABLE=$(command zfs get 2>&1 |
+            awk '$2 ~ /^(YES|NO)$/ && $3 ~ /^(YES|NO)$/ && $1 !~ /[@#]/')
+    fi
+    printf '%s\n' "$__ZFS_PROPTABLE"
+}
+
+# zpool: PROPERTY EDIT VALUES...
+__zpool_proptable()
+{
+    if [[ -z $__ZPOOL_PROPTABLE ]]; then
+        __ZPOOL_PROPTABLE=$(command zpool get 2>&1 |
+            awk '$2 ~ /^(YES|NO)$/ && $1 !~ /[@#]/')
+    fi
+    printf '%s\n' "$__ZPOOL_PROPTABLE"
+}
+
+__zfs_props()          { __zfs_proptable | awk '{print $1}'; echo all; }
+__zfs_editable_props() { __zfs_proptable | awk '$2 == "YES" {print $1}'; }
+__zfs_inherit_props()  { __zfs_proptable | awk '$3 == "YES" {print $1}'; }
+__zpool_props()        { __zpool_proptable | awk '{print $1}'; echo all; }
+__zpool_editable_props() { __zpool_proptable | awk '$2 == "YES" {print $1}'; }
+
+__zfs_changekey_props() { printf '%s\n' keyformat keylocation pbkdf2iters; }
+__zpool_ashift_prop()   { echo ashift; }
+
+# Turn "on | off | gzip-[1-9] | <size> | none" into on off gzip-1 ... none.
+__zfs_values_from()
+{
+    awk -v p="$1" -v c="$2" '$1 == p {
+        s = ""; for (i = c; i <= NF; i++) s = s " " $i
+        n = split(s, v, "|")
+        for (i = 1; i <= n; i++) {
+            w = v[i]; gsub(/^ +| +$/, "", w)
+            if (match(w, /\[[0-9]+-[0-9]+\]$/)) {
+                pre = substr(w, 1, RSTART - 1)
+                split(substr(w, RSTART + 1, RLENGTH - 2), r, "-")
+                for (j = r[1]; j <= r[2]; j++) print pre j
+            } else if (w ~ /^[A-Za-z0-9_.:+-]+$/) {
+                print w
+            }
+        }
+    }'
+}
+
+# Complete "prop=" (no value yet) or "prop=value".
+#   $1: table function   $2: first value column   $3: editable props function
+__zfs_comp_propval()
+{
+    if [[ $cur == *=* ]]; then
+        local prop=${cur%%=*} IFS=$' \t\n'
+        mapfile -t COMPREPLY < <(compgen -P "$prop=" -W \
+            "$($1 | __zfs_values_from "$prop" "$2")" -- "${cur#*=}")
+    else
+        local IFS=$' \t\n'
+        mapfile -t COMPREPLY < <(compgen -S = -W "$($3)" -- "$cur")
+        __zfs_nospace
+    fi
+}
+
+###########################################################################
+# zfs
+###########################################################################
+
+__zfs_subcommands()
+{
+    if [[ -z $__ZFS_SUBCOMMANDS ]]; then
+        __ZFS_SUBCOMMANDS=$(command zfs 2>&1 | awk '/^\t[a-z]/ {print $1}' | sort -u)
+        [[ -n $__ZFS_SUBCOMMANDS ]] || __ZFS_SUBCOMMANDS="allow bookmark
+            change-key clone create destroy diff get groupspace hold holds
+            inherit jail list load-key mount program project projectspace
+            promote receive recv redact release rename rollback send set share
+            snapshot unallow unjail unload-key unmount unshare upgrade
+            userspace version wait"
+        __ZFS_SUBCOMMANDS+=" recv snap umount"   # aliases
+    fi
+    echo "$__ZFS_SUBCOMMANDS"
+}
+
+_zfs_complete()
+{
+    local cur prev words cword pos optarg opts
     COMPREPLY=()
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmd="${COMP_WORDS[1]}"
+    __zfs_init_words
 
-    if [[ ${prev##*/} == zpool ]]
-    then
-        cmds=$(__zpool_get_commands)
-        COMPREPLY=($(compgen -W "$cmds" -- "$cur"))
+    if ((cword == 1)); then
+        __zfs_reply "$(__zfs_subcommands) -?"
         return 0
     fi
 
-    case "${cmd}" in
-        get)
-            __zfs_complete_ordered_arguments "$(__zpool_get_properties)" "$(__zpool_list_pools)" $cur
-            return 0
-            ;;
-        import)
-            if [[ $prev == -d ]]
-            then
-                _filedir -d
+    local cmd=${words[1]}
+    local types="filesystem volume snapshot bookmark all"
+    local sources="local default inherited temporary received none"
+
+    case $cmd in
+    create)
+        __zfs_parse_args "obV"
+        case $optarg in
+            o) __zfs_comp_propval __zfs_proptable 4 __zfs_editable_props ;;
+            b) __zfs_reply "4K 8K 16K 32K 64K 128K" ;;
+            V) ;;
+            *) __zfs_reply_flags "-P -n -p -u -v -s -b -o -V" ||
+                   __zfs_comp_new_dataset ;;
+        esac
+        ;;
+    destroy)
+        __zfs_parse_args ""
+        __zfs_reply_flags "-d -f -n -p -R -r -v" || __zfs_comp_destroy_target
+        ;;
+    snapshot|snap)
+        __zfs_parse_args "o"
+        if [[ $optarg == o ]]; then
+            __zfs_comp_propval __zfs_proptable 4 __zfs_editable_props
+        else
+            __zfs_reply_flags "-r -o" || __zfs_comp_snapshot
+        fi
+        ;;
+    rollback)
+        __zfs_parse_args ""
+        __zfs_reply_flags "-r -R -f" || __zfs_comp_snapshot
+        ;;
+    clone)
+        __zfs_parse_args "o"
+        if [[ $optarg == o ]]; then
+            __zfs_comp_propval __zfs_proptable 4 __zfs_editable_props
+        elif ! __zfs_reply_flags "-p -u -o"; then
+            if ((${#pos[@]} == 0)); then __zfs_comp_snapshot
+            else __zfs_comp_new_dataset; fi
+        fi
+        ;;
+    promote)
+        __zfs_reply_lines __zfs_clones
+        ;;
+    rename)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-f -p -r -u"; then
+            if [[ $opts == *r* ]]; then __zfs_comp_snapshot
+            elif ((${#pos[@]} == 0)); then __zfs_comp_any
+            elif [[ ${pos[0]} == *@* ]]; then
+                cur=${cur:-${pos[0]%%@*}@}; __zfs_comp_snapshot
+            else __zfs_comp_new_dataset; fi
+        fi
+        ;;
+    bookmark)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-r"; then
+            if ((${#pos[@]} == 0)); then
+                [[ $cur == *#* ]] && __zfs_comp_bookmark || __zfs_comp_snapshot
             else
-                COMPREPLY=($(compgen -W "$(__zpool_list_pools) -d" -- "$cur"))
+                local base=${pos[0]%%[@#]*}
+                __zfs_reply "$base#${pos[0]#*[@#]}"
+                [[ -z $cur || $cur == "$base"* ]] && COMPREPLY+=("$base#") && __zfs_nospace
             fi
-            return 0
-            ;;
-        set)
-            __zfs_complete_ordered_arguments "$(__zpool_get_editable_properties)" "$(__zpool_list_pools)" $cur
-            __zfs_complete_nospace
-            return 0
-            ;;
-        add|attach|clear|create|detach|offline|online|remove|replace)
-            local pools="$(__zpool_list_pools)"
-            if __zfs_argument_chosen $pools
-            then
-                _filedir
+        fi
+        ;;
+    list)
+        __zfs_parse_args "dostSj"
+        case $optarg in
+            o) __zfs_reply_multi "$(__zfs_props)" ;;
+            s|S) __zfs_reply "$(__zfs_props)" ;;
+            t) __zfs_reply_multi "$types snap" ;;
+            d) ;;
+            *) __zfs_reply_flags "-H -p -j -r -d -o -s -S -t" ||
+                   __zfs_comp_any bookmarks ;;
+        esac
+        ;;
+    get)
+        __zfs_parse_args "dots"
+        case $optarg in
+            o) __zfs_reply_multi "name property value source received all" ;;
+            t) __zfs_reply_multi "$types" ;;
+            s) __zfs_reply_multi "$sources" ;;
+            d) ;;
+            *)
+                if ! __zfs_reply_flags "-r -H -p -j -d -o -t -s"; then
+                    if ((${#pos[@]} == 0)); then __zfs_reply_multi "$(__zfs_props)"
+                    else __zfs_comp_any bookmarks; fi
+                fi
+                ;;
+        esac
+        ;;
+    set)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-u"; then
+            if [[ ${#pos[@]} -eq 0 || $cur == *=* ]]; then
+                __zfs_comp_propval __zfs_proptable 4 __zfs_editable_props
             else
-                COMPREPLY=($(compgen -W "$pools" -- "$cur"))
+                __zfs_comp_any
             fi
-            return 0
-            ;;
-        *)
-            COMPREPLY=($(compgen -W "$(__zpool_list_pools)" -- "$cur"))
-            return 0
-            ;;
+        fi
+        ;;
+    inherit)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-r -S"; then
+            if ((${#pos[@]} == 0)); then __zfs_reply "$(__zfs_inherit_props)"
+            else __zfs_comp_any; fi
+        fi
+        ;;
+    upgrade)
+        __zfs_parse_args "V"
+        [[ $optarg == V ]] && return 0
+        __zfs_reply_flags "-a -r -v -V" || __zfs_comp_dataset filesystem
+        ;;
+    userspace|groupspace|projectspace)
+        __zfs_parse_args "osSt"
+        local fields="type name used quota objused objquota"
+        case $optarg in
+            o) __zfs_reply_multi "$fields" ;;
+            s|S) __zfs_reply "$fields" ;;
+            t) __zfs_reply_multi "all posixuser smbuser posixgroup smbgroup" ;;
+            *) __zfs_reply_flags "-H -i -n -p -o -s -S -t" || __zfs_comp_any ;;
+        esac
+        ;;
+    mount)
+        __zfs_parse_args "o"
+        [[ $optarg == o ]] && return 0
+        __zfs_reply_flags "-a -f -l -v -O -o -R -j" || __zfs_reply_lines __zfs_unmounted
+        ;;
+    unmount|umount)
+        __zfs_parse_args ""
+        __zfs_reply_flags "-a -f -u" || __zfs_reply_lines __zfs_mounted
+        ;;
+    share|unshare)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-a -l"; then
+            if [[ $opts == *a* ]]; then __zfs_reply "nfs smb"
+            else __zfs_comp_dataset filesystem; fi
+        fi
+        ;;
+    send)
+        __zfs_parse_args "iIXt"
+        case $optarg in
+            i|I) if [[ $cur == *#* ]]; then __zfs_comp_bookmark
+                 else __zfs_comp_snapshot; fi ;;
+            X) __zfs_reply_multi "$(__zfs_list -t filesystem,volume)" ;;
+            t) ;;
+            *)
+                if [[ $prev == --redact ]]; then
+                    __zfs_comp_bookmark
+                elif [[ $prev == --saved ]]; then
+                    __zfs_comp_dataset
+                elif [[ $cur == --* ]]; then
+                    __zfs_reply "--raw --replicate --props --large-block --compressed
+                        --embed --dedup --holds --backup --verbose --dryrun --parsable
+                        --redact --saved --skip-missing --proctitle"
+                else
+                    __zfs_reply_flags "-D -L -P -R -U -V -b -c -e -h -n -p -s -v -w -i -I -X -t" ||
+                        __zfs_comp_snapshot
+                fi
+                ;;
+        esac
+        ;;
+    receive|recv)
+        __zfs_parse_args "ox"
+        case $optarg in
+            o) __zfs_comp_propval __zfs_proptable 4 __zfs_editable_props ;;
+            x) __zfs_reply "$(__zfs_props)" ;;
+            *) __zfs_reply_flags "-v -M -n -s -F -h -u -d -e -A -o -x" || {
+                   __zfs_comp_dataset
+                   local saved=("${COMPREPLY[@]}")
+                   __zfs_reply_lines __zfs_suffixed / filesystem
+                   COMPREPLY=("${saved[@]}" "${COMPREPLY[@]}")
+                   ((${#COMPREPLY[@]} > 1)) && __zfs_nospace
+               } ;;
+        esac
+        ;;
+    hold)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-r"; then
+            if ((${#pos[@]} == 0)); then __zfs_reply_lines __zfs_hold_tags
+            else __zfs_comp_snapshot; fi
+        fi
+        ;;
+    holds)
+        __zfs_parse_args ""
+        __zfs_reply_flags "-r -H -p" || __zfs_comp_snapshot
+        ;;
+    release)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-r"; then
+            if ((${#pos[@]} == 0)); then __zfs_reply_lines __zfs_hold_tags
+            else __zfs_reply_lines __zfs_snapshots_with_tag "${pos[0]}"; fi
+        fi
+        ;;
+    diff)
+        __zfs_parse_args ""
+        if ! __zfs_reply_flags "-F -H -t -h"; then
+            if ((${#pos[@]} == 0)); then __zfs_comp_snapshot
+            elif ((${#pos[@]} == 1)); then
+                # second arg: a later snapshot of the same dataset, or the
+                # live filesystem itself
+                __zfs_reply_lines __zfs_diff_targets "${pos[0]%%@*}"
+            fi
+        fi
+        ;;
+    allow|unallow)
+        __zfs_parse_args "ugs"
+        case $optarg in
+            u) __zfs_reply_multi "$(compgen -u)" ;;
+            g) __zfs_reply_multi "$(compgen -g)" ;;
+            *)
+                if ! __zfs_reply_flags "-l -d -u -g -e -c -s -r"; then
+                    if [[ $cur == *,* ]]; then
+                        __zfs_reply_multi "$(__zfs_permissions)"
+                    else
+                        __zfs_reply "$(__zfs_permissions) everyone"
+                        __zfs_comp_dataset_append
+                    fi
+                fi
+                ;;
+        esac
+        ;;
+    load-key)
+        __zfs_parse_args "L"
+        if [[ $optarg == L ]]; then
+            __zfs_reply "prompt file:// https:// http://"
+            __zfs_nospace
+        else
+            __zfs_reply_flags "-a -r -n -L" || __zfs_reply_lines __zfs_encroots unavailable
+        fi
+        ;;
+    unload-key)
+        __zfs_parse_args ""
+        __zfs_reply_flags "-a -r" || __zfs_reply_lines __zfs_encroots available
+        ;;
+    change-key)
+        __zfs_parse_args "o"
+        if [[ $optarg == o ]]; then
+            __zfs_comp_propval __zfs_proptable 4 \
+                __zfs_changekey_props
+        else
+            __zfs_reply_flags "-i -l -o" || __zfs_reply_lines __zfs_encroots
+        fi
+        ;;
+    jail|unjail)
+        __zfs_parse_args ""
+        if ((${#pos[@]} == 0)); then
+            __zfs_reply "$(jls name jid 2>/dev/null)"
+        else
+            __zfs_comp_dataset filesystem
+        fi
+        ;;
+    zone|unzone)
+        __zfs_parse_args ""
+        if ((${#pos[@]} == 0)); then __zfs_files
+        else __zfs_comp_dataset filesystem; fi
+        ;;
+    wait)
+        __zfs_parse_args "t"
+        if [[ $optarg == t ]]; then __zfs_reply "deleteq"
+        else __zfs_reply_flags "-t" || __zfs_comp_dataset filesystem; fi
+        ;;
+    program)
+        __zfs_parse_args "tm"
+        [[ -n $optarg ]] && return 0
+        if ! __zfs_reply_flags "-j -n -t -m"; then
+            if ((${#pos[@]} == 0)); then __zfs_reply_lines __zpool_list_pools
+            else __zfs_files; fi
+        fi
+        ;;
+    redact)
+        __zfs_parse_args ""
+        if ((${#pos[@]} == 1)); then __zfs_comp_bookmark
+        else __zfs_comp_snapshot; fi
+        ;;
+    project|rewrite)
+        __zfs_files
+        ;;
+    version)
+        __zfs_reply_flags "-j"
+        ;;
+    *)
+        __zfs_comp_any bookmarks
+        ;;
     esac
 
+    __zfs_fix_wordbreaks
+    return 0
 }
 
-complete -F __zfs_complete zfs
-complete -F __zpool_complete zpool
+__zfs_diff_targets()
+{
+    __zfs_list -t snapshot -d 1 "$1"
+    echo "$1"
+}
+
+# Delegatable permissions, from the table `zfs allow` prints.
+__zfs_permissions()
+{
+    if [[ -z $__ZFS_PERMS ]]; then
+        __ZFS_PERMS=$(command zfs allow 2>&1 |
+            awk '$2 ~ /^(subcommand|property|other)$/ {print $1}')
+    fi
+    echo "$__ZFS_PERMS"
+}
+
+# Add matching datasets to whatever is already in COMPREPLY.
+__zfs_comp_dataset_append()
+{
+    local saved=("${COMPREPLY[@]}")
+    __zfs_comp_dataset
+    COMPREPLY=("${saved[@]}" "${COMPREPLY[@]}")
+}
+
+###########################################################################
+# zpool
+###########################################################################
+
+__zpool_subcommands()
+{
+    if [[ -z $__ZPOOL_SUBCOMMANDS ]]; then
+        __ZPOOL_SUBCOMMANDS=$(command zpool 2>&1 | awk '/^\t[a-z]/ {print $1}' | sort -u)
+        [[ -n $__ZPOOL_SUBCOMMANDS ]] || __ZPOOL_SUBCOMMANDS="add attach
+            checkpoint clear create destroy detach events export get history
+            import initialize iostat labelclear list offline online reguid
+            remove reopen replace resilver scrub set split status sync trim
+            upgrade wait"
+    fi
+    echo "$__ZPOOL_SUBCOMMANDS"
+}
+
+__zpool_list_pools() { __zpool list -H -o name; }
+
+# Pools `zpool import` can see (usually needs root to scan devices).
+__zpool_importable()
+{
+    __zpool import "$@" | awk '$1 == "pool:" {print $2} $1 == "id:" {print $2}'
+}
+
+# vdevs of pool $1, from `zpool status`. With $2 set, only leaf devices.
+__zpool_vdevs()
+{
+    __zpool status "$1" | awk -v pool="$1" -v leaf="$2" '
+        /^config:/  { cfg = 1; next }
+        /^errors:/  { cfg = 0 }
+        cfg && NF {
+            n = $1
+            if (n == "NAME" || n == pool) next
+            if (n ~ /^(logs|cache|spares|special|dedup)$/) next
+            if (leaf && n ~ /^(mirror|raidz|draid|replacing|spare|indirect)/ &&
+                n ~ /-[0-9]+$/) next
+            print n
+        }'
+}
+
+# Candidate disks for create/add/attach/replace/labelclear.
+__zpool_comp_disks()
+{
+    if [[ $cur == /* || $cur == .* ]]; then
+        __zfs_files
+    else
+        __zfs_reply_lines __zpool_disks "$1"
+    fi
+}
+
+__zpool_disks()
+{
+        if [[ -n $(sysctl -n kern.disks 2>/dev/null) ]]; then    # FreeBSD
+            sysctl -n kern.disks | tr ' ' '\n'
+            local d
+            for d in gpt gptid diskid label; do
+                [[ -d /dev/$d ]] && ( cd /dev && ls -1d "$d"/* 2>/dev/null )
+            done
+        elif [[ -d /dev/disk/by-id ]]; then                       # Linux
+            lsblk -dno NAME 2>/dev/null
+            ls -1 /dev/disk/by-id 2>/dev/null
+        fi
+        [[ -n $1 ]] && printf '%s\n' mirror raidz raidz1 raidz2 raidz3 \
+            draid draid1 draid2 draid3 log cache spare special dedup
+}
+
+_zpool_complete()
+{
+    local cur prev words cword pos optarg opts
+    COMPREPLY=()
+    __zfs_init_words
+
+    if ((cword == 1)); then
+        __zpool_reply_subcommands
+        return 0
+    fi
+
+    local cmd=${words[1]}
+
+    case $cmd in
+    status)
+        __zfs_parse_args "cT"
+        case $optarg in
+            T) __zfs_reply "d u" ;;
+            c) ;;
+            *) __zfs_reply_flags "-D -d -e -g -i -L -P -p -s -t -x -v -c -T -j --power" ||
+                   __zfs_reply_lines __zpool_list_pools ;;
+        esac
+        ;;
+    iostat)
+        __zfs_parse_args "cTn"
+        case $optarg in
+            T) __zfs_reply "d u" ;;
+            c|n) ;;
+            *)
+                if ! __zfs_reply_flags "-c -l -q -r -w -T -g -h -H -L -p -P -v -y -n"; then
+                    if ((${#pos[@]} == 0)); then __zfs_reply_lines __zpool_list_pools
+                    else __zfs_reply_lines __zpool_vdevs "${pos[0]}"; fi
+                fi
+                ;;
+        esac
+        ;;
+    list)
+        __zfs_parse_args "oT"
+        case $optarg in
+            o) __zfs_reply_multi "$(__zpool_props)" ;;
+            T) __zfs_reply "d u" ;;
+            *) __zfs_reply_flags "-g -H -L -p -P -v -o -T -j" ||
+                   __zfs_reply_lines __zpool_list_pools ;;
+        esac
+        ;;
+    get)
+        __zfs_parse_args "o"
+        if [[ $optarg == o ]]; then
+            __zfs_reply_multi "name property value source all"
+        elif ! __zfs_reply_flags "-H -p -o -j"; then
+            if ((${#pos[@]} == 0)); then __zfs_reply_multi "$(__zpool_props)"
+            elif ((${#pos[@]} == 1)); then __zfs_reply_lines __zpool_list_pools
+            else __zfs_reply_lines __zpool_vdevs "${pos[1]}"; fi
+        fi
+        ;;
+    set)
+        __zfs_parse_args ""
+        if ((${#pos[@]} == 0)); then
+            __zfs_comp_propval __zpool_proptable 3 __zpool_editable_props
+        elif ((${#pos[@]} == 1)); then
+            __zfs_reply_lines __zpool_list_pools
+        else
+            __zfs_reply_lines __zpool_vdevs "${pos[1]}"
+        fi
+        ;;
+    scrub|resilver|reopen|reguid|sync|checkpoint|history|export|destroy|upgrade|events|prefetch|ddtprune|condense)
+        __zfs_parse_args "gtVdpSEc"
+        [[ -n $optarg ]] && return 0
+        local f
+        case $cmd in
+            scrub)      f="-e -s -p -t -C -S -E -w -a" ;;
+            checkpoint) f="-d -w" ;;
+            history)    f="-i -l" ;;
+            export)     f="-a -f" ;;
+            destroy)    f="-f" ;;
+            upgrade)    f="-a -v -V" ;;
+            events)     f="-v -H -f -c" ;;
+            reopen)     f="-n" ;;
+            reguid)     f="-g" ;;
+        esac
+        __zfs_reply_flags "$f" || __zfs_reply_lines __zpool_list_pools
+        ;;
+    trim|initialize|clear|online|offline|detach|remove)
+        __zfs_parse_args "r"
+        [[ -n $optarg ]] && return 0
+        local f
+        case $cmd in
+            trim)       f="-a -d -w -r -c -s" ;;
+            initialize) f="-a -c -s -u -w -z" ;;
+            clear)      f="-F -n --power" ;;
+            online)     f="-e --power" ;;
+            offline)    f="-f -t --power" ;;
+            remove)     f="-n -p -s -w" ;;
+        esac
+        if ! __zfs_reply_flags "$f"; then
+            if ((${#pos[@]} == 0)); then
+                __zfs_reply_lines __zpool_list_pools
+            elif [[ $cmd == remove ]]; then
+                __zfs_reply_lines __zpool_vdevs "${pos[0]}"
+            else
+                __zfs_reply_lines __zpool_vdevs "${pos[0]}" leaf
+            fi
+        fi
+        ;;
+    attach|replace)
+        __zfs_parse_args "o"
+        if [[ $optarg == o ]]; then
+            __zfs_comp_propval __zpool_proptable 3 __zpool_ashift_prop
+        elif ! __zfs_reply_flags "-f -s -w -o"; then
+            case ${#pos[@]} in
+                0) __zfs_reply_lines __zpool_list_pools ;;
+                1) __zfs_reply_lines __zpool_vdevs "${pos[0]}" ;;
+                *) __zpool_comp_disks ;;
+            esac
+        fi
+        ;;
+    add|create)
+        __zfs_parse_args "oOmRt"
+        case $optarg in
+            o) __zfs_comp_propval __zpool_proptable 3 __zpool_editable_props ;;
+            O) __zfs_comp_propval __zfs_proptable 4 __zfs_editable_props ;;
+            m|R) __zfs_dirs ;;
+            t) ;;
+            *)
+                if ! __zfs_reply_flags "-a -f -g -L -n -P -d -o -O -m -R -t"; then
+                    if ((${#pos[@]} == 0)); then
+                        [[ $cmd == add ]] && __zfs_reply_lines __zpool_list_pools
+                    else
+                        __zpool_comp_disks keywords
+                    fi
+                fi
+                ;;
+        esac
+        ;;
+    split)
+        __zfs_parse_args "Ro"
+        case $optarg in
+            R) __zfs_dirs ;;
+            o) ;;
+            *)
+                if ! __zfs_reply_flags "-g -L -n -P -l -R -o"; then
+                    case ${#pos[@]} in
+                        0) __zfs_reply_lines __zpool_list_pools ;;
+                        1) ;;
+                        *) __zfs_reply_lines __zpool_vdevs "${pos[0]}" leaf ;;
+                    esac
+                fi
+                ;;
+        esac
+        ;;
+    import)
+        __zfs_parse_args "doRc"
+        case $optarg in
+            d|R) __zfs_dirs ;;
+            c) __zfs_files ;;
+            o) __zfs_comp_propval __zpool_proptable 3 __zpool_editable_props ;;
+            *)
+                if [[ $cur == --* ]]; then
+                    __zfs_reply "--rewind-to-checkpoint"
+                elif ! __zfs_reply_flags "-a -d -c -D -f -F -l -m -n -N -o -R -s -t"; then
+                    if ((${#pos[@]} == 0)); then
+                        local dirs=() i
+                        for ((i = 2; i < cword; i++)); do
+                            [[ ${words[i]} == -d ]] && dirs+=(-d "${words[i+1]}")
+                        done
+                        [[ $opts == *D* ]] && dirs+=(-D)
+                        __zfs_reply_lines __zpool_importable "${dirs[@]}"
+                    fi
+                fi
+                ;;
+        esac
+        ;;
+    labelclear)
+        __zfs_reply_flags "-f" || __zpool_comp_disks
+        ;;
+    wait)
+        __zfs_parse_args "tT"
+        case $optarg in
+            t) __zfs_reply_multi "discard free initialize replace remove resilver scrub trim raidz_expand" ;;
+            T) __zfs_reply "d u" ;;
+            *) __zfs_reply_flags "-H -p -T -t" || __zfs_reply_lines __zpool_list_pools ;;
+        esac
+        ;;
+    *)
+        __zfs_reply_lines __zpool_list_pools
+        ;;
+    esac
+
+    __zfs_fix_wordbreaks
+    return 0
+}
+
+__zpool_reply_subcommands() { __zfs_reply "$(__zpool_subcommands) -?"; }
+
+complete -F _zfs_complete zfs
+complete -F _zpool_complete zpool
+
+# Without bash-completion loaded, at least make `sudo zfs` / `doas zfs` work.
+if ! declare -F _command_offset >/dev/null; then
+    __zfs_sudo_complete()
+    {
+        local i
+        for ((i = 1; i < COMP_CWORD; i++)); do
+            [[ ${COMP_WORDS[i]} == -* ]] && continue
+            case ${COMP_WORDS[i]} in
+                zfs|zpool)
+                    local skip=${COMP_LINE%%"${COMP_WORDS[i]}"*}
+                    local COMP_LINE=${COMP_LINE#"$skip"}
+                    local COMP_POINT=$((COMP_POINT - ${#skip}))
+                    "_${COMP_WORDS[i]}_complete"
+                    return
+                    ;;
+            esac
+            break
+        done
+        if ((i == COMP_CWORD)); then
+            mapfile -t COMPREPLY < <(compgen -c -- "${COMP_WORDS[COMP_CWORD]}")
+        else
+            compopt -o default 2>/dev/null
+            COMPREPLY=()
+        fi
+    }
+    complete -F __zfs_sudo_complete sudo doas
+fi
